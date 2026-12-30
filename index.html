@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MP4 converter</title>
+<style>
+body{margin:0;background:#101418;color:#e8eef2;font:16px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px}
+h1{font-size:22px;margin:0}p{margin:0;color:#93a3af}
+input,select,button,a.btn{font:inherit;padding:11px;border-radius:8px;border:1px solid #2c3742;background:#1a2128;color:#e8eef2;max-width:100%;box-sizing:border-box}
+button,a.btn{cursor:pointer;text-align:center;text-decoration:none}
+#go,a.btn{background:#35c2b0;border-color:#35c2b0;color:#06201d;font-weight:600}
+button:disabled{opacity:.5}progress{width:100%;accent-color:#35c2b0}video{width:100%;border-radius:8px;background:#000}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Convert to playable MP4</h1>
+<p>Your video is converted on this device and is not uploaded. Internet is needed to load the converter (about 30 MB).</p>
+<input type="file" id="file" accept="video/*,.mkv,.avi,.flv,.wmv,.ts,.mov,.3gp">
+<select id="mode" aria-label="Conversion type">
+<option value="720">Full convert, up to 720p (recommended)</option>
+<option value="full">Full convert, original size (slower)</option>
+<option value="copy">Quick repack (only if the video is already H.264)</option>
+</select>
+<button id="go">Convert</button>
+<button id="stop" hidden>Cancel</button>
+<progress id="bar" max="1" value="0" hidden></progress>
+<p id="status" role="status"></p>
+<video id="v" controls playsinline hidden></video>
+<a id="save" class="btn" hidden>Save MP4</a>
+</main>
+<script>
+const CORE='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core';
+const workerCode=`
+onmessage=async({data:{file,args,base}})=>{
+  try{
+    importScripts(base+'.js');
+    let log=[];
+    const core=await createFFmpegCore({mainScriptUrlOrBlob:base+'.js#'+btoa(JSON.stringify({wasmURL:base+'.wasm',workerURL:''}))});
+    core.setLogger(({message})=>{log.push(message);if(log.length>8)log.shift()});
+    core.setProgress(({progress})=>postMessage({progress}));
+    core.FS.mkdir('/in');
+    core.FS.mount(core.FS.filesystems.WORKERFS,{blobs:[{name:'input',data:file}]},'/in');
+    postMessage({started:true});
+    core.exec(...args);
+    if(core.ret!==0)throw new Error(log.join('\\\\n'));
+    const out=core.FS.readFile('/out.mp4');
+    postMessage({out},[out.buffer]);
+  }catch(e){postMessage({error:String(e.message||e)})}
+};`;
+const $=id=>document.getElementById(id);
+let w=null,url=null;
+function done(text){
+  if(w){w.terminate();w=null}
+  $('go').disabled=false;$('stop').hidden=true;$('bar').hidden=true;$('status').textContent=text;
+}
+$('stop').onclick=()=>done('Cancelled.');
+$('go').onclick=()=>{
+  const file=$('file').files[0];
+  if(!file){$('status').textContent='Choose a video first.';return}
+  const mode=$('mode').value;
+  const scale=mode==='720'?'scale=-2:trunc(min(720\\,ih)/2)*2':'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+  const video=mode==='copy'?['-c:v','copy']:['-vf',scale,'-c:v','libx264','-preset','ultrafast','-crf','24','-pix_fmt','yuv420p'];
+  const args=['-i','/in/input','-map','0:v:0','-map','0:a:0?',...video,'-c:a','aac','-b:a','128k','-movflags','+faststart','/out.mp4'];
+  $('go').disabled=true;$('stop').hidden=false;$('bar').hidden=false;$('bar').removeAttribute('value');
+  $('v').hidden=true;$('save').hidden=true;
+  $('status').textContent='Loading the converter…';
+  try{w=new Worker(URL.createObjectURL(new Blob([workerCode],{type:'text/javascript'})))}
+  catch(e){done('This preview blocks the converter. Put this file online (for example with Netlify Drop) and open that link in Chrome.');return}
+  w.onerror=()=>done('The converter could not start. Check your internet and try again.');
+  w.onmessage=({data})=>{
+    if(data.started)$('status').textContent='Converting. Keep this tab open and the screen on.';
+    else if('progress' in data){if(data.progress>0&&data.progress<=1)$('bar').value=data.progress}
+    else if(data.error)done('Conversion failed. The file may be damaged, or too large for this device.\n'+data.error);
+    else{
+      if(url)URL.revokeObjectURL(url);
+      url=URL.createObjectURL(new Blob([data.out],{type:'video/mp4'}));
+      $('v').src=url;$('v').hidden=false;
+      $('save').href=url;$('save').download=file.name.replace(/\.[^.]+$/,'')+'-converted.mp4';$('save').hidden=false;
+      done('Done. Play it below or save it.');
+    }
+  };
+  w.postMessage({file,args,base:CORE});
+};
+$('status').style.whiteSpace='pre-wrap';
+</script></body></html>
